@@ -1,0 +1,76 @@
+{
+    "geode": "6.0.0",
+    "gd": {
+        "win": "2.2091",
+        "android": "2.2091",
+        "mac": "2.2091",
+        "ios": "2.2091"
+    },
+    "id": "taiagoglazer.how-many-frames-off",
+    "name": "How Many Frames Off?",
+    "version": "v1.0.0",
+    "developer": "taiagoglazer",
+    "description": "When you die, shows how many frames early or late your click or release was.",
+    "tags": ["gameplay", "utility"],
+    "settings": {
+        "enabled": {
+            "type": "bool",
+            "name": "Enabled",
+            "description": "Show the frame popup when you die.",
+            "default": true
+        },
+        "threshold": {
+            "type": "int",
+            "name": "Frame window",
+            "description": "Only show the popup when you were this many frames away or closer. For example, 4 means you see 1 to 4 frames early or late, and nothing for bigger misses.",
+            "default": 4,
+            "min": 1,
+            "max": 10,
+            "control": {
+                "arrows": true,
+                "slider": true,
+                "input": true
+            }
+        },
+        "frame-rate": {
+            "type": "int",
+            "name": "Frames per second",
+            "description": "What counts as one frame. 240 counts GD physics ticks, the smallest step a click can move. Set it to your FPS to count rendered frames instead.",
+            "default": 240,
+            "min": 30,
+            "max": 1000,
+            "control": {
+                "arrows": false,
+                "slider": false,
+                "input": true
+            }
+        },
+        "show-meter": {
+            "type": "bool",
+            "name": "Show frame meter",
+            "description": "Show a row of boxes under the text, with the middle box as the perfect click.",
+            "default": true
+        },
+        "hold-time": {
+            "type": "float",
+            "name": "Popup time",
+            "description": "How long the popup stays on screen, in seconds.",
+            "default": 1.5,
+            "min": 0.5,
+            "max": 5.0,
+            "control": {
+                "arrows": true,
+                "big-arrows": false,
+                "arrow-step": 0.25,
+                "slider": true,
+                "input": true
+            }
+        },
+        "debug": {
+            "type": "bool",
+            "name": "Show why it can't measure",
+            "description": "Show a grey popup when a death can't be measured (with the reason), or when the closest working click is outside your frame window. Useful for testing.",
+            "default": true
+        }
+    }
+}
