@@ -729,6 +729,7 @@ struct SplitState {
 // Moves both players through one tick with clicks inside it, the same way Click Between Frames
 // does: the movement is cut at every click, the extra collision checks can't kill you, and a
 // player who is only buffering a click isn't split at all.
+// Adapted from Click Between Frames (MIT), see THIRD_PARTY_NOTICES.md.
 void splitUpdate(GJBaseGameLayer* layer, float dt, std::vector<Event> const& evs, int tick, SplitState& st) {
     constexpr double kTiny = std::numeric_limits<float>::min();
     bool dual = layer->m_gameState.m_isDualMode && layer->m_player2;

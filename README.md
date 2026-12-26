@@ -24,11 +24,15 @@ The replay runs after you're already dead, so it can't change your attempt.
 | Frames per second | 240 | 240 counts GD physics ticks. Set it to your FPS to count rendered frames |
 | Show frame meter | on | Row of boxes. The middle box is your click, the colored box is the click that would have worked |
 | Popup time | 1.5 s | How long the popup stays up |
-| Show why it can't measure | off | Shows a grey popup with the reason when a death can't be measured |
+| Only show past % | 0 | No popup when you die before this percent |
+| Show very far off | on | Turn off to hide the red "very far off" popup |
+| Popup size | 1.0 | 0.5 to 2.0 |
+| Show why it can't measure | on | Shows a grey popup with the reason when a death can't be measured |
 
 ## Limits
 
-- Only the player is rewound, not the level. Moving platforms, pads or triggers used in the last split second before you died can make the replay miss, and then nothing shows. Turn on "Show why it can't measure" to see when that happens.
+- The player and nearby objects are rewound, but level triggers aren't run again. If the replay can't match your real death, it says "can't measure" instead of guessing.
+- Nothing is recorded after you die, so moving objects are assumed to keep going the same way.
 - A replay counts as a survive if it lives about 0.2 s past where you died.
 - It turns itself off in platformer levels.
 - In duals both players are replayed. Normally one click moves both players, so a fix moves or adds the click for both. In 2-player mode only the dead player's clicks are changed.
@@ -46,3 +50,7 @@ cmake --build C:\fcb --config RelWithDebInfo
 ```
 
 The `.geode` file goes into your Geode mods folder. Or push this folder to GitHub, and the workflow in `.github/workflows/build.yml` builds it for Windows, macOS and Android.
+
+## License
+
+MIT, see [LICENSE](LICENSE). The click splitting is adapted from Click Between Frames, see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
