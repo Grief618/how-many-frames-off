@@ -1,0 +1,47 @@
+name: Release
+
+# Pushing a version tag publishes the file the build workflow already made for that code.
+on:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  release:
+    name: Publish release
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Find the finished build of this code
+        run: |
+          for try in $(seq 1 50); do
+            for c in $(git rev-list -n 20 HEAD); do
+              # Only a commit with exactly the same mod files counts.
+              git diff --quiet "$c" HEAD -- src mod.json CMakeLists.txt about.md changelog.md logo.png || continue
+              id=$(gh run list --workflow build.yml --commit "$c" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+              if [ -n "$id" ]; then
+                echo "Using build $id of $c"
+                gh run download "$id" --name "Build Output" --dir dist
+                exit 0
+              fi
+            done
+            sleep 60
+          done
+          echo "No finished build found"
+          exit 1
+
+      - name: Create the release
+        run: |
+          mapfile -t files < <(find dist -name '*.geode')
+          test "${#files[@]}" -gt 0
+          gh release create "$GITHUB_REF_NAME" "${files[@]}" --title "How Many Frames Off? $GITHUB_REF_NAME" --notes-file changelog.md
