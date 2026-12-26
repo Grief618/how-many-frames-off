@@ -1,0 +1,11 @@
+# v1.1.0
+
+- Your wave trail stays on screen when you die
+- More accurate replays: speed portals, orbs, pads, dashes, moving objects and Click Between Frames clicks
+- Tight wave and ship sections no longer count as "very far off" just because the next wall comes up quickly
+- Works in duals
+- CPS counters no longer jump when you die
+- New settings: only show past a percent, hide "very far off", and popup size
+- One file for Windows, macOS and Android. The Android and macOS versions are new and haven't been tested much, so please report problems.
+
+To install, put the `.geode` file in your `geode/mods` folder and restart the game.
