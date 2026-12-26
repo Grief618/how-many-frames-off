@@ -1,3 +1,8 @@
+# v1.1.1
+
+- Fixed the cube and robot (or other modes) showing on top of each other after a death
+- Works properly with noclip
+
 # v1.1.0
 
 - Your wave trail stays on screen when you die

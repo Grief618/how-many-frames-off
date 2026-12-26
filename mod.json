@@ -8,7 +8,7 @@
     },
     "id": "taiagoglazer.how-many-frames-off",
     "name": "How Many Frames Off?",
-    "version": "v1.1.0",
+    "version": "v1.1.1",
     "developer": "taiagoglazer",
     "description": "When you die, shows how many frames early or late your click or release was.",
     "tags": ["gameplay", "utility"],

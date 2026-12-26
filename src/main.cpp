@@ -377,7 +377,23 @@ struct PlayerSnap {
         return s;
     }
     void load(PlayerObject* p) const {
+        // Loading a checkpoint only ever turns a mode on. GD expects the old one to be off
+        // already: otherwise its icon stays visible (a robot stuck on top of the cube).
+        if (p->m_isShip && !fields.m_isShip) p->toggleFlyMode(false, true);
+        if (p->m_isBird && !fields.m_isBird) p->toggleBirdMode(false, true);
+        if (p->m_isBall && !fields.m_isBall) p->toggleRollMode(false, true);
+        if (p->m_isDart && !fields.m_isDart) p->toggleDartMode(false, true);
+        if (p->m_isRobot && !fields.m_isRobot) p->toggleRobotMode(false, true);
+        if (p->m_isSpider && !fields.m_isSpider) p->toggleSpiderMode(false, true);
+        if (p->m_isSwing && !fields.m_isSwing) p->toggleSwingMode(false, true);
         p->loadFromCheckpoint(snap);
+        if (!p->m_isShip && fields.m_isShip) p->toggleFlyMode(true, true);
+        if (!p->m_isBird && fields.m_isBird) p->toggleBirdMode(true, true);
+        if (!p->m_isBall && fields.m_isBall) p->toggleRollMode(true, true);
+        if (!p->m_isDart && fields.m_isDart) p->toggleDartMode(true, true);
+        if (!p->m_isRobot && fields.m_isRobot) p->toggleRobotMode(true, true);
+        if (!p->m_isSpider && fields.m_isSpider) p->toggleSpiderMode(true, true);
+        if (!p->m_isSwing && fields.m_isSwing) p->toggleSwingMode(true, true);
         phys.apply(p);
         orbs.apply(p);
         fields.apply(p);
@@ -467,12 +483,14 @@ struct State {
     Mark mark[2];            // each player as the last recorded call left it
     bool markValid[2] = {false, false};
     bool loggedSkip = false;
+    std::set<std::pair<int, GameObject*>> survived;  // hits that didn't kill you (noclip), by tick
 };
 
 State g;
 bool g_simulating = false;
 bool g_simDied = false;
 GameObject* g_simKiller = nullptr;
+int g_simTick = 0;
 
 // Objects that move during the replay window: per tick, where to put them.
 std::map<int, std::vector<ObjState>> g_objPlan;
@@ -866,6 +884,7 @@ std::optional<int> simulate(GJBaseGameLayer* layer, int start, int end, std::vec
     while (ev < events.size() && (events[ev].time < start || (events[ev].pre && events[ev].time < start + 1e-9))) ++ev;
 
     for (int i = start; i < end; ++i) {
+        g_simTick = i;
         // Put moving level objects where they were on this tick.
         if (auto it = g_objPlan.find(i); it != g_objPlan.end()) {
             for (auto& s : it->second) s.apply();
@@ -1002,6 +1021,31 @@ struct TrailGuard {
     ~TrailGuard() { restore(); }
 };
 
+// How every sprite of a player looks (cube, ship, robot parts...), to put back after the replay.
+struct LookSnap {
+    struct Item { Ref<CCNode> node; bool visible; CCPoint pos; float scaleX, scaleY, rotX, rotY; };
+    std::vector<Item> items;
+
+    void add(CCNode* n) {
+        if (!n) return;
+        items.push_back({n, n->isVisible(), n->getPosition(), n->getScaleX(), n->getScaleY(), n->getRotationX(), n->getRotationY()});
+        for (auto c : CCArrayExt<CCNode*>(n->getChildren())) add(c);
+    }
+    void read(PlayerObject* p) {
+        for (auto c : CCArrayExt<CCNode*>(p->getChildren())) add(c);
+    }
+    void apply() const {
+        for (auto& i : items) {
+            i.node->setVisible(i.visible);
+            i.node->setPosition(i.pos);
+            i.node->setScaleX(i.scaleX);
+            i.node->setScaleY(i.scaleY);
+            i.node->setRotationX(i.rotX);
+            i.node->setRotationY(i.rotY);
+        }
+    }
+};
+
 // While the replay presses and releases buttons, other mods' button hooks (CPS counters,
 // click sounds...) would count those fake clicks. Switch those hooks off for the replay.
 struct ButtonHookPause {
@@ -1097,6 +1141,9 @@ Analysis analyze(GJBaseGameLayer* layer) {
     struct Saved { PlayerSnap snap; bool dead, visible; CCPoint pos; };
     LayerSnap layerNow;
     layerNow.read(layer);
+    LookSnap looks[2];
+    for (int k = 0; k < 2; ++k)
+        if (auto pp = playerAt(layer, k)) looks[k].read(pp);
     std::optional<Saved> saved[2];
     for (int k = 0; k < 2; ++k) {
         auto pp = playerAt(layer, k);
@@ -1407,6 +1454,7 @@ Analysis analyze(GJBaseGameLayer* layer) {
         pp->m_isDead = saved[k]->dead;
         pp->setPosition(saved[k]->pos);
         pp->setVisible(saved[k]->visible);
+        looks[k].apply();
     }
     layerNow.apply(layer);
     trailGuard.restore();
@@ -1672,6 +1720,9 @@ class $modify(FCPlayLayer, PlayLayer) {
         // During a replay, a death just means "this click doesn't work".
         if (g_simulating) {
             if ((player == m_player1 || player == m_player2) && object != m_anticheatSpike) {
+                // You really went through this one (noclip), so the replay does too.
+                for (int t = g_simTick - 2; t <= g_simTick + 2; ++t)
+                    if (g.survived.contains({t, object})) return;
                 g_simDied = true;
                 g_simKiller = object;
             }
@@ -1686,6 +1737,7 @@ class $modify(FCPlayLayer, PlayLayer) {
         if (who < 0 || wasDead) return;
         if (!player->m_isDead) {
             // Noclip, or another mod cancelled the death.
+            if (g.recording) g.survived.insert({g.tickCount - 1, object});
             if (!g.loggedSkip) log::info("no popup: something hit you but the player didn't die");
             g.loggedSkip = true;
             return;
