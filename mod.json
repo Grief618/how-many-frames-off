@@ -66,6 +66,28 @@
                 "input": true
             }
         },
+        "min-percent": {"type":"float","name":"Only show past %","description":"Only show the popup when you die at or past this percent of the level. 0 = always.","default":0,"min":0,"max":100,"control":{"arrows":true,"slider":true,"input":true}},
+        "show-very-far-off": {
+            "type": "bool",
+            "name": "Show very far off",
+            "description": "Show the red 'very far off' popup when no click or release in your frame window would have saved you.",
+            "default": true
+        },
+        "popup-scale": {
+            "type": "float",
+            "name": "Popup size",
+            "description": "How big the popup is. 1.0 is the normal size.",
+            "default": 1.0,
+            "min": 0.5,
+            "max": 2.0,
+            "control": {
+                "arrows": true,
+                "big-arrows": false,
+                "arrow-step": 0.1,
+                "slider": true,
+                "input": true
+            }
+        },
         "debug": {
             "type": "bool",
             "name": "Show why it can't measure",
