@@ -1,3 +1,7 @@
+# v1.2.0
+
+- New setting: only show the popup for runs of at least a certain length, like 20%. Works from start positions too.
+
 # v1.1.1
 
 - Fixed the cube and robot (or other modes) showing on top of each other after a death

@@ -482,6 +482,7 @@ struct State {
     GameObject* killer = nullptr;
     Mark mark[2];            // each player as the last recorded call left it
     bool markValid[2] = {false, false};
+    float startPercent = 0.f; // where this run started (start position or checkpoint)
     bool loggedSkip = false;
     std::set<std::pair<int, GameObject*>> survived;  // hits that didn't kill you (noclip), by tick
 };
@@ -535,6 +536,7 @@ float settingHoldTime() { return static_cast<float>(Mod::get()->getSettingValue<
 bool settingDebug() { return Mod::get()->getSettingValue<bool>("debug"); }
 bool settingShowFarOff() { return Mod::get()->getSettingValue<bool>("show-very-far-off"); }
 float settingMinPercent() { return static_cast<float>(Mod::get()->getSettingValue<double>("min-percent")); }
+float settingMinRun() { return static_cast<float>(Mod::get()->getSettingValue<double>("min-run")); }
 float settingPopupScale() { return static_cast<float>(Mod::get()->getSettingValue<double>("popup-scale")); }
 
 void resetHistory() {
@@ -1624,6 +1626,8 @@ class $modify(FCBaseLayer, GJBaseGameLayer) {
             t.dual = m_gameState.m_isDualMode && m_player2;
             if (t.dual) t.players[1] = PlayerSnap::take(m_player2);
             t.layer.read(this);
+            // Where the run started. The first few ticks, in case GD updates the percent a step late.
+            if (g.tickCount <= 4) g.startPercent = PlayLayer::get()->getCurrentPercent();
             noteOutside(this);
             t.outsideBefore = static_cast<int>(t.outside.size());
         }
@@ -1648,6 +1652,8 @@ class $modify(FCBaseLayer, GJBaseGameLayer) {
                 log::info("no popup: turned off in settings");
             } else if (percentAtDeath < settingMinPercent()) {
                 log::info("no popup: died at {:.2f}%, setting is {:.2f}%", percentAtDeath, settingMinPercent());
+            } else if (percentAtDeath - g.startPercent < settingMinRun()) {
+                log::info("no popup: run {:.2f}% to {:.2f}% is shorter than {:.2f}%", g.startPercent, percentAtDeath, settingMinRun());
             } else {
                 auto a = analyze(this);
                 if (a.result) {
