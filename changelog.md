@@ -1,3 +1,9 @@
+# v1.3.0
+
+- New setting: show milliseconds instead of frames.
+- Fixed portal circles, pulses, flashes and other effects going off when you die.
+- The camera can't jump or zoom after a death because of the mod anymore.
+
 # v1.2.0
 
 - New setting: only show the popup for runs of at least a certain length, like 20%. Works from start positions too.

@@ -25,6 +25,7 @@ The replay runs after you're already dead, so it can't change your attempt.
 | Show frame meter | on | Row of boxes. The middle box is your click, the colored box is the click that would have worked |
 | Popup time | 1.5 s | How long the popup stays up |
 | Only show past % | 0 | No popup when you die before this percent |
+| Show milliseconds | off | Says "17.4 ms late" instead of frames |
 | Only show for runs of at least % | 0 | Counts from where you started: at 20, 40 to 54 shows nothing, 40 to 87 does |
 | Show very far off | on | Turn off to hide the red "very far off" popup |
 | Popup size | 1.0 | 0.5 to 2.0 |

@@ -3,12 +3,11 @@
     "gd": {
         "win": "2.2091",
         "android": "2.2091",
-        "mac": "2.2091",
-        "ios": "2.2091"
+        "mac": "2.2091"
     },
     "id": "taiagoglazer.how-many-frames-off",
     "name": "How Many Frames Off?",
-    "version": "v1.2.0",
+    "version": "v1.3.0",
     "developer": "taiagoglazer",
     "description": "When you die, shows how many frames early or late your click or release was.",
     "tags": ["gameplay", "utility"],
@@ -67,6 +66,7 @@
             }
         },
         "min-percent": {"type":"float","name":"Only show past %","description":"Only show the popup when you die at or past this percent of the level. 0 = always.","default":0,"min":0,"max":100,"control":{"arrows":true,"slider":true,"input":true}},
+        "milliseconds": {"type":"bool","name":"Show milliseconds","description":"Say how many milliseconds you were off instead of frames, like \"17.4 ms late\". The frame window setting still counts in frames.","default":false},
         "min-run": {"type":"float","name":"Only show for runs of at least %","description":"How much of the level you have to get through in one run, from wherever you started. At 20, a run from 40 to 54 shows nothing, but 40 to 87 does. Works with start positions. 0 = always.","default":0,"min":0,"max":100,"control":{"arrows":true,"slider":true,"input":true}},
         "show-very-far-off": {
             "type": "bool",

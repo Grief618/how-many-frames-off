@@ -23,6 +23,10 @@
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PlayerObject.hpp>
+#include <Geode/modify/GameObject.hpp>
+#include <Geode/modify/RingObject.hpp>
+#include <Geode/modify/EffectGameObject.hpp>
+#include <Geode/modify/FMODAudioEngine.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -536,6 +540,7 @@ float settingHoldTime() { return static_cast<float>(Mod::get()->getSettingValue<
 bool settingDebug() { return Mod::get()->getSettingValue<bool>("debug"); }
 bool settingShowFarOff() { return Mod::get()->getSettingValue<bool>("show-very-far-off"); }
 float settingMinPercent() { return static_cast<float>(Mod::get()->getSettingValue<double>("min-percent")); }
+bool settingMilliseconds() { return Mod::get()->getSettingValue<bool>("milliseconds"); }
 float settingMinRun() { return static_cast<float>(Mod::get()->getSettingValue<double>("min-run")); }
 float settingPopupScale() { return static_cast<float>(Mod::get()->getSettingValue<double>("popup-scale")); }
 
@@ -1028,9 +1033,13 @@ struct LookSnap {
     struct Item { Ref<CCNode> node; bool visible; CCPoint pos; float scaleX, scaleY, rotX, rotY; };
     std::vector<Item> items;
 
-    void add(CCNode* n) {
+    void addOne(CCNode* n) {
         if (!n) return;
         items.push_back({n, n->isVisible(), n->getPosition(), n->getScaleX(), n->getScaleY(), n->getRotationX(), n->getRotationY()});
+    }
+    void add(CCNode* n) {
+        if (!n) return;
+        addOne(n);
         for (auto c : CCArrayExt<CCNode*>(n->getChildren())) add(c);
     }
     void read(PlayerObject* p) {
@@ -1045,6 +1054,70 @@ struct LookSnap {
             i.node->setRotationX(i.rotX);
             i.node->setRotationY(i.rotY);
         }
+    }
+};
+
+// Portals and triggers the replay touches can move the camera, zoom it or start a camera
+// animation. This keeps the whole level state (which includes all of that) and the layers the
+// camera moves, and puts them back, so the replay can't change what you see.
+#define CAMERA_FIELDS(X) \
+    X(m_cameraFlip) X(m_cameraWidthOffset) X(m_cameraHeightOffset) X(m_cameraUnzoomedHeightOffset) \
+    X(m_targetCameraHeightOffset) X(m_calculateTargetHeightOffset) X(m_staticCameraShake) X(m_skipCameraShake) \
+    X(m_cameraWidth) X(m_cameraHeight) X(m_cameraUnzoomedX) X(m_halfCameraWidth)
+
+struct CameraSnap {
+    GJGameState state;
+#define X(f) decltype(GJBaseGameLayer::f) f;
+    CAMERA_FIELDS(X)
+#undef X
+    LookSnap layers;
+
+    explicit CameraSnap(GJBaseGameLayer* l) : state(l->m_gameState) {
+#define X(f) f = l->f;
+        CAMERA_FIELDS(X)
+#undef X
+        for (CCNode* n : std::initializer_list<CCNode*>{l->m_objectLayer, l->m_background, l->m_groundLayer,
+                                                        l->m_groundLayer2, l->m_middleground})
+            layers.addOne(n);
+    }
+    void apply(GJBaseGameLayer* l) const {
+        l->m_gameState = state;
+#define X(f) l->f = f;
+        CAMERA_FIELDS(X)
+#undef X
+        layers.apply();
+    }
+};
+
+// The hooks at the bottom of this file stop the replay from starting effects. This is the safety
+// net: anything that still got added to the level during the replay is hidden.
+struct NewNodeGuard {
+    CCNode* root;
+    CCNode* skip[2];
+    std::unordered_set<CCNode*> before;
+
+    template <class F>
+    void walk(CCNode* n, F&& f) {
+        for (auto c : CCArrayExt<CCNode*>(n->getChildren())) {
+            if (!c || c == skip[0] || c == skip[1] || typeinfo_cast<GameObject*>(c)) continue;
+            // Batch nodes hold the level's thousands of objects, never effects.
+            if (f(c) && !typeinfo_cast<CCSpriteBatchNode*>(c)) walk(c, f);
+        }
+    }
+    explicit NewNodeGuard(GJBaseGameLayer* l) : root(l), skip{l->m_player1, l->m_player2} {
+        walk(root, [&](CCNode* c) { before.insert(c); return true; });
+    }
+    void clean() {
+        int found = 0;
+        walk(root, [&](CCNode* c) {
+            if (before.contains(c)) return true;
+            ++found;
+            // GD reuses particle nodes, so those are emptied instead of hidden.
+            if (auto ps = typeinfo_cast<CCParticleSystem*>(c)) { ps->resetSystem(); ps->stopSystem(); }
+            else c->setVisible(false);
+            return false;
+        });
+        if (found) log::info("  hid {} leftover effects from the replay", found);
     }
 };
 
@@ -1141,6 +1214,8 @@ Analysis analyze(GJBaseGameLayer* layer) {
 
     // Save both players so we can put everything back afterwards.
     struct Saved { PlayerSnap snap; bool dead, visible; CCPoint pos; };
+    CameraSnap cameraNow(layer);
+    NewNodeGuard newNodes(layer);
     LayerSnap layerNow;
     layerNow.read(layer);
     LookSnap looks[2];
@@ -1458,8 +1533,9 @@ Analysis analyze(GJBaseGameLayer* layer) {
         pp->setVisible(saved[k]->visible);
         looks[k].apply();
     }
-    layerNow.apply(layer);
+    cameraNow.apply(layer);  // last: everything above can touch the level's state
     trailGuard.restore();
+    newNodes.clean();
 
     return out;
 }
@@ -1569,7 +1645,10 @@ void showResult(PlayLayer* layer, Result const& r) {
     double frames = std::abs(r.ticks) * settingFrameRate() / static_cast<double>(kPhysicsTPS);
     bool late = r.ticks > 0;
     bool isRelease = r.kind == Kind::Release || r.kind == Kind::MissedRelease;
-    std::string amount = fmt::format("{:.2f} frames {}", frames, late ? "late" : "early");
+    // GD runs 240 physics ticks a second, so this doesn't depend on the frames per second setting.
+    double ms = std::abs(r.ticks) * 1000.0 / kPhysicsTPS;
+    std::string amount = settingMilliseconds() ? fmt::format("{:.1f} ms {}", ms, late ? "late" : "early")
+                                               : fmt::format("{:.2f} frames {}", frames, late ? "late" : "early");
     std::string input = isRelease ? "release" : "click";
 
     // Bigger miss than your frame window.
@@ -1631,6 +1710,30 @@ class $modify(FCBaseLayer, GJBaseGameLayer) {
             noteOutside(this);
             t.outsideBefore = static_cast<int>(t.outside.size());
         }
+    }
+
+    void shakeCamera(float duration, float strength, float interval) {
+        if (!g_simulating) GJBaseGameLayer::shakeCamera(duration, strength, interval);
+    }
+
+    // Nothing the replay touches may show, play, collect or trigger anything.
+    void lightningFlash(CCPoint from, CCPoint to, ccColor3B color, float lineWidth, float duration, int displacement, bool flash, float opacity) {
+        if (!g_simulating) GJBaseGameLayer::lightningFlash(from, to, color, lineWidth, duration, displacement, flash, opacity);
+    }
+    void gameEventTriggered(GJGameEvent event, int material, int playerID) {
+        if (!g_simulating) GJBaseGameLayer::gameEventTriggered(event, material, playerID);
+    }
+    void pickupItem(EffectGameObject* object) {
+        if (!g_simulating) GJBaseGameLayer::pickupItem(object);
+    }
+    void spawnGroup(int group, bool ordered, double delay, std::vector<int> const& remapKeys, int triggerID, int controlID) {
+        if (!g_simulating) GJBaseGameLayer::spawnGroup(group, ordered, delay, remapKeys, triggerID, controlID);
+    }
+    void toggleGroup(int id, bool activate) {
+        if (!g_simulating) GJBaseGameLayer::toggleGroup(id, activate);
+    }
+    void spawnParticleTrigger(int particleID, CCPoint position, float rotation, float scale) {
+        if (!g_simulating) GJBaseGameLayer::spawnParticleTrigger(particleID, position, rotation, scale);
     }
 
     int checkCollisions(PlayerObject* player, float dt, bool ignoreDamage) {
@@ -1703,6 +1806,61 @@ class $modify(FCPlayer, PlayerObject) {
     bool releaseButton(PlayerButton button) {
         if (button != PlayerButton::Jump) return PlayerObject::releaseButton(button);
         return recordButton(this, false, [&] { return PlayerObject::releaseButton(button); });
+    }
+};
+
+class $modify(FCPlayerEffects, PlayerObject) {
+    void playBumpEffect(int objectType, GameObject* object) {
+        if (!g_simulating) PlayerObject::playBumpEffect(objectType, object);
+    }
+    void playSpawnEffect() { if (!g_simulating) PlayerObject::playSpawnEffect(); }
+    void playSpiderDashEffect(CCPoint from, CCPoint to) {
+        if (!g_simulating) PlayerObject::playSpiderDashEffect(from, to);
+    }
+    void spawnCircle() { if (!g_simulating) PlayerObject::spawnCircle(); }
+    void spawnDualCircle() { if (!g_simulating) PlayerObject::spawnDualCircle(); }
+    void spawnPortalCircle(ccColor3B color, float startRadius) {
+        if (!g_simulating) PlayerObject::spawnPortalCircle(color, startRadius);
+    }
+    void spawnScaleCircle() { if (!g_simulating) PlayerObject::spawnScaleCircle(); }
+};
+
+class $modify(FCObjectEffects, GameObject) {
+    void playShineEffect() { if (!g_simulating) GameObject::playShineEffect(); }
+    void playDestroyObjectAnim(GJBaseGameLayer* layer) {
+        if (!g_simulating) GameObject::playDestroyObjectAnim(layer);
+    }
+};
+
+class $modify(FCRingEffects, RingObject) {
+    void spawnCircle() { if (!g_simulating) RingObject::spawnCircle(); }
+};
+
+class $modify(FCTriggers, EffectGameObject) {
+    // The only touch triggers that change how the player moves. The rest (colours, pulses,
+    // moves, sounds, items...) would only leave a mess behind.
+    static bool movesPlayer(int id) {
+        switch (id) {
+            case 200: case 201: case 202: case 203: case 1334:  // speed portals
+            case 1917: case 1932: case 1935: case 2066: case 2899: case 2900: case 3022:
+                return true;  // reverse, player control, time warp, gravity, options, rotate, teleport
+            default:
+                return false;
+        }
+    }
+    void triggerObject(GJBaseGameLayer* layer, int uniqueID, std::vector<int> const* remapKeys) {
+        if (g_simulating && !movesPlayer(m_objectID)) return;
+        EffectGameObject::triggerObject(layer, uniqueID, remapKeys);
+    }
+    void playTriggerEffect() { if (!g_simulating) EffectGameObject::playTriggerEffect(); }
+};
+
+class $modify(FCSounds, FMODAudioEngine) {
+    int playEffect(std::string path) {
+        return g_simulating ? 0 : FMODAudioEngine::playEffect(path);
+    }
+    int playEffect(std::string path, float speed, float unknown, float volume) {
+        return g_simulating ? 0 : FMODAudioEngine::playEffect(path, speed, unknown, volume);
     }
 };
 
