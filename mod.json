@@ -7,7 +7,7 @@
     },
     "id": "taiagoglazer.how-many-frames-off",
     "name": "How Many Frames Off?",
-    "version": "v1.3.0",
+    "version": "v1.3.1",
     "developer": "taiagoglazer",
     "description": "When you die, shows how many frames early or late your click or release was.",
     "tags": ["gameplay", "utility"],
@@ -88,6 +88,12 @@
                 "slider": true,
                 "input": true
             }
+        },
+        "auto-update": {
+            "type": "bool",
+            "name": "Update automatically",
+            "description": "Check GitHub for a newer version of this mod when you open the main menu, and install it. It loads the next time you start GD.",
+            "default": true
         },
         "debug": {
             "type": "bool",

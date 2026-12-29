@@ -9,7 +9,7 @@ When you die, this mod finds the closest frame where a click would have saved yo
 1. On every physics tick (240 per second) it saves a snapshot of your player. It's the same data practice-mode checkpoints use. It also records the player physics calls GD made that tick, and every click with its exact position inside the tick. That's how mid-tick clicks from Click Between Frames are handled.
 2. When you die, it rewinds your player a little and replays those calls with your real clicks. A tick gets split wherever a click landed inside it. The mod first checks that the replay dies on the same tick you really did. If it doesn't, the replay can't be trusted and nothing is shown.
 3. It tries three kinds of fixes: moving your whole last tap (cube, ball, orbs), moving only your last release (wave, ship, UFO holds), and moving only your last press. Each one moves one tick at a time until a replay survives, then narrows down to the exact fraction of a tick. The closest fix wins. That's where decimals like `7.21 frames late` or `release 1.40 frames early` come from.
-4. If you didn't click near the death, it tries adding a tap or a hold. If you were still holding when you died, it tries adding a release. The popup says which one it found.
+4. If you didn't click near the death, it tries adding a tap or a hold. If you were still holding when you died, it tries adding a release. If one of your real inputs from the last 250 ms is about as close (within half a tick) as an added click or release, the real one wins. The popup says which one it found: `missed click by 0.16 frames` means you didn't click, and `held 0.16 frames too long` means you didn't let go. A `~` before the number means a closer input couldn't be checked, so it may not be exact.
 
 A result only shows if the replay with your real inputs dies on exactly the same tick you did.
 
@@ -29,6 +29,7 @@ The replay runs after you're already dead, so it can't change your attempt.
 | Only show for runs of at least % | 0 | Counts from where you started: at 20, 40 to 54 shows nothing, 40 to 87 does |
 | Show very far off | on | Turn off to hide the red "very far off" popup |
 | Popup size | 1.0 | 0.5 to 2.0 |
+| Update automatically | on | Checks this GitHub page for a newer version when you open the main menu (at most every 30 minutes) and installs it. It loads the next time you start GD |
 | Show why it can't measure | on | Shows a grey popup with the reason when a death can't be measured |
 
 ## Limits

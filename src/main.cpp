@@ -50,6 +50,8 @@ constexpr int kClickWindow = 150;     // a click this many ticks before death st
 constexpr int kSurviveTicks = 48;     // replay must live this many ticks past the real death
 constexpr int kPastTicks = 6;         // living this much longer means you cleared what killed you
 constexpr int kMinSearchTicks = 32;   // always search at least this far, so debug can report bigger misses
+constexpr double kOwnInputTicks = 60;  // an input this recent (250 ms) can be the one to blame for the death
+constexpr double kOwnInputSlack = 0.5; // ...and is blamed over an invented click if it's as close, give or take this
 constexpr int kRefineSteps = 10;      // bisection steps, 1/1024 tick precision
 
 enum class OpType { Update, Collide, PostCollision, Rotate };
@@ -82,15 +84,23 @@ struct ObjState {
     bool rectDirty = true;
     CCRect rect;       // the hitbox GD had worked out
     CCPoint last;      // where it was the step before (moving platforms push you by the difference)
+    // GD keeps objects in a grid and only checks hits against the squares around you.
+    int gridX = -1, gridY = -1;
+    float offX = 0, offY = 0, offRotX = 0, offRotY = 0, offScaleX = 0, offScaleY = 0;  // area triggers
 
     static ObjState read(GameObject* o) {
         return {o, o->m_positionX, o->m_positionY, o->getRotationX(), o->getRotationY(),
                 o->getScaleX(), o->getScaleY(), o->m_isDisabled, o->m_isDisabled2, o->m_isGroupDisabled,
-                o->m_isObjectRectDirty, o->m_objectRect, o->m_lastPosition};
+                o->m_isObjectRectDirty, o->m_objectRect, o->m_lastPosition,
+                o->m_outerSectionIndex, o->m_middleSectionIndex,
+                o->m_positionXOffset, o->m_positionYOffset, o->m_rotationXOffset, o->m_rotationYOffset,
+                o->m_scaleXOffset, o->m_scaleYOffset};
     }
     bool same(ObjState const& o) const {
         return x == o.x && y == o.y && rotX == o.rotX && rotY == o.rotY && scaleX == o.scaleX
             && scaleY == o.scaleY && disabled == o.disabled && disabled2 == o.disabled2
+            && gridX == o.gridX && gridY == o.gridY && offX == o.offX && offY == o.offY && offRotX == o.offRotX
+            && offRotY == o.offRotY && offScaleX == o.offScaleX && offScaleY == o.offScaleY
             && groupDisabled == o.groupDisabled && last.x == o.last.x && last.y == o.last.y
             && (rectDirty || o.rectDirty || (rect.origin.x == o.rect.origin.x && rect.origin.y == o.rect.origin.y
                 && rect.size.width == o.rect.size.width && rect.size.height == o.rect.size.height));
@@ -104,6 +114,20 @@ struct ObjState {
             o->m_positionX = x;
             o->m_positionY = y;
         }
+        // Same grid square as back then. Otherwise GD never sees it, or hits it where it isn't.
+        // (Only between real squares: -1 means GD took the object out of the grid itself.)
+        if (gridX >= 0 && cur.gridX >= 0 && (cur.gridX != gridX || cur.gridY != gridY)) {
+            if (auto layer = GJBaseGameLayer::get()) {
+                layer->removeObjectFromSection(o);
+                layer->addToSection(o);
+            }
+        }
+        o->m_positionXOffset = offX;
+        o->m_positionYOffset = offY;
+        o->m_rotationXOffset = offRotX;
+        o->m_rotationYOffset = offRotY;
+        o->m_scaleXOffset = offScaleX;
+        o->m_scaleYOffset = offScaleY;
         if (cur.rotX != rotX) o->setRotationX(rotX);
         if (cur.rotY != rotY) o->setRotationY(rotY);
         if (cur.scaleX != scaleX) o->setScaleX(scaleX);
@@ -342,7 +366,12 @@ struct LayerSnap {
     LAYER_FIELDS(X)
     LAYER_CLOCKS(X)
 #undef X
+    // Which reusable orbs, pads and portals each player is still inside. They can't fire again until
+    // you leave them.
+    decltype(GJGameState::m_activatedObjectIDs) inside;
+
     void read(GJBaseGameLayer* l) {
+        inside = l->m_gameState.m_activatedObjectIDs;
 #define X(f) f = l->m_gameState.f;
         LAYER_FIELDS(X)
         LAYER_CLOCKS(X)
@@ -353,6 +382,7 @@ struct LayerSnap {
         LAYER_CLOCKS(X)
     }
     void apply(GJBaseGameLayer* l) const {
+        l->m_gameState.m_activatedObjectIDs = inside;
         LAYER_FIELDS(X)
 #undef X
         applyClocks(l);
@@ -466,10 +496,12 @@ struct Tick {
     std::vector<Outside> outside;     // changes GD made between the recorded calls, in order
     int outsideBefore = 0;            // how many of those are already in the snapshot
     bool captured = false, collided = false;
+    bool stepEnd = false;             // GD tidied up after this tick (it can do two ticks per step)
     std::vector<Op> ops;          // top-level player physics calls, in order
     std::vector<Button> buttons;  // jump presses/releases during this tick, in order
     std::vector<ObjState> objs;   // level objects near the player, as the player physics saw them
     std::vector<ObjState> objsHit; // the ones that changed again before collisions were checked
+    std::vector<GameObject*> areaObjs; // objects area triggers are moving: GD checks these separately
     std::vector<Activation> acts; // which nearby orbs, pads and portals were already used
 };
 
@@ -484,6 +516,7 @@ struct State {
     int deathTick = -1;
     int deathPlayer = 0;
     GameObject* killer = nullptr;
+    std::string hit;         // diagnostics: you and what killed you, at that moment
     Mark mark[2];            // each player as the last recorded call left it
     bool markValid[2] = {false, false};
     float startPercent = 0.f; // where this run started (start position or checkpoint)
@@ -505,10 +538,15 @@ std::map<int, std::vector<ObjState>> g_objPlanHit;  // same, changes just before
 struct Divergence {
     int tick = -1;
     float dx = 0, dy = 0;
+    std::string detail;
+    std::string hit;  // the replayed player and the real killer, when the replay didn't die on time
 };
 Divergence* g_divergence = nullptr;
 
 constexpr float kObjRange = 450.f;  // record objects this far left/right of the player
+constexpr float kGridRange = 250.f; // same, for the ones that are off screen or invisible
+
+std::vector<GameObject*> areaObjects(GJBaseGameLayer* layer);
 
 bool tracksObject(GameObject* o) {
     switch (o->m_objectType) {
@@ -521,15 +559,37 @@ bool tracksObject(GameObject* o) {
     }
 }
 
-void captureObjects(GJBaseGameLayer* layer, float px, std::vector<ObjState>& out, std::vector<Activation>& acts) {
+void captureObjects(GJBaseGameLayer* layer, Tick& t) {
+    static std::unordered_set<GameObject*> seen;
+    seen.clear();
+    float px = layer->m_player1->getPositionX();
+    auto add = [&](GameObject* o) {
+        if (!o || !tracksObject(o) || std::abs(o->m_positionX - px) > kObjRange || !seen.insert(o).second) return;
+        t.objs.push_back(ObjState::read(o));
+        if (auto e = typeinfo_cast<EnhancedGameObject*>(o)) t.acts.push_back(Activation::read(e));
+    };
+    // What's on screen...
     int n = std::min<int>(layer->m_activeObjectsCount, static_cast<int>(layer->m_activeObjects.size()));
-    for (int i = 0; i < n; ++i) {
-        auto o = layer->m_activeObjects[i];
-        if (!o || !tracksObject(o)) continue;
-        if (std::abs(o->m_positionX - px) > kObjRange) continue;
-        out.push_back(ObjState::read(o));
-        if (auto e = typeinfo_cast<EnhancedGameObject*>(o)) acts.push_back(Activation::read(e));
+    for (int i = 0; i < n; ++i) add(layer->m_activeObjects[i]);
+
+    // ...and the grid GD really checks hits against, which also has things you can't see.
+    auto& grid = layer->m_nonEffectObjects;
+    auto& sizes = layer->m_nonEffectObjectsSizes;
+    float f = layer->m_sectionXFactor;
+    int from = std::max(0, static_cast<int>((px - kGridRange) * f));
+    int to = std::min<int>(static_cast<int>(std::min(grid.size(), sizes.size())) - 1, static_cast<int>((px + kGridRange) * f));
+    for (int x = from; x <= to; ++x) {
+        if (!grid[x] || !sizes[x]) continue;
+        size_t rows = std::min(grid[x]->size(), sizes[x]->size());
+        for (size_t y = 0; y < rows; ++y) {
+            auto box = (*grid[x])[y];
+            if (!box) continue;
+            int count = std::min<int>((*sizes[x])[y], static_cast<int>(box->size()));
+            for (int i = 0; i < count; ++i) add((*box)[i]);
+        }
     }
+    t.areaObjs = areaObjects(layer);
+    for (auto o : t.areaObjs) add(o);
 }
 
 bool settingEnabled() { return Mod::get()->getSettingValue<bool>("enabled"); }
@@ -621,7 +681,7 @@ auto recordOp(PlayerObject* p, Op op, F&& call) {
     // The level objects exactly as this tick's movement and collisions are about to see them.
     if (!t.captured) {
         t.captured = true;
-        captureObjects(layer, layer->m_player1->getPositionX(), t.objs, t.acts);
+        captureObjects(layer, t);
     }
     if (op.type == OpType::Collide && !t.collided) {
         t.collided = true;
@@ -851,6 +911,69 @@ void runTick(GJBaseGameLayer* layer, Tick const* real, std::vector<Op> const& op
     }
 }
 
+// Diagnostics: what differs between the replayed player and the real one, and what was near.
+std::string describeSplit(int tick, int k, PlayerObject* p) {
+    auto t = tickAt(tick);
+    auto before = tickAt(tick - 1);
+    if (!t || !before) return "";
+    auto const& f = t->players[k].fields;
+    auto const& o = t->players[k].orbs;
+    char const* mode = f.m_isShip ? "ship" : f.m_isBird ? "ufo" : f.m_isBall ? "ball" : f.m_isDart ? "wave"
+        : f.m_isRobot ? "robot" : f.m_isSpider ? "spider" : f.m_isSwing ? "swing" : "cube";
+    auto s = fmt::format("p{} {} real/replay: yvel {:.3f}/{:.3f} ground {}/{} flipped {}/{} dash {}/{} rings {}/{} slope {}/{} speed {:.3f}/{:.3f} | before: rings {} ground {} | used:",
+        k + 1, mode, f.m_yVelocity, p->m_yVelocity, f.m_isOnGround, p->m_isOnGround, f.m_isUpsideDown, p->m_isUpsideDown,
+        f.m_isDashing, p->m_isDashing, o.touching.size(), p->m_touchingRings ? p->m_touchingRings->count() : 0,
+        f.m_isOnSlope, p->m_isOnSlope, f.m_playerSpeed, p->m_playerSpeed,
+        before->players[k].orbs.touching.size(), before->players[k].fields.m_isOnGround);
+    std::map<EnhancedGameObject*, bool> was;
+    for (auto& a : before->acts) was[a.obj] = a.activated || a.byPlayer1 || a.byPlayer2;
+    for (auto& a : t->acts) {
+        bool now = a.activated || a.byPlayer1 || a.byPlayer2;
+        if (auto it = was.find(a.obj); now && it != was.end() && !it->second) s += fmt::format(" {}", a.obj->m_objectID);
+    }
+    return s;
+}
+
+// Diagnostics: where a player and an object are.
+std::string describeHit(PlayerObject* p, GameObject* o) {
+    auto box = [](CCRect const& r) {
+        return fmt::format("[{:.3f} {:.3f} {:.3f}x{:.3f}]", r.origin.x, r.origin.y, r.size.width, r.size.height);
+    };
+    auto s = fmt::format("player ({:.3f}, {:.3f}) rot {:.2f} yvel {:.3f} box {}", p->getPositionX(), p->getPositionY(),
+        p->getRotation(), p->m_yVelocity, box(p->getObjectRect()));
+    if (o) s += fmt::format(" | object {} ({:.3f}, {:.3f}) rot {:.2f} box {} off {}", o->m_objectID, o->m_positionX, o->m_positionY,
+        o->getRotation(), box(o->getObjectRect()), o->m_isDisabled || o->m_isDisabled2 || o->m_isGroupDisabled);
+    return s;
+}
+
+// What GD does to each player between the command step and the physics: forget the orbs you've
+// left, and start with a clean record of what you're touching.
+void beginStep(GJBaseGameLayer* layer) {
+    for (int k = 0; k < (layer->m_gameState.m_isDualMode ? 2 : 1); ++k) {
+        auto p = playerAt(layer, k);
+        if (!p) continue;
+        p->resetTouchedRings(false);
+        PlayerFields::clearLogs(p);
+        p->m_prevCollisionBottom = p->m_lastCollisionBottom;
+        p->m_prevCollisionTop = p->m_lastCollisionTop;
+        p->m_lastCollisionBottom = p->m_lastCollisionTop = -1;
+        p->m_lastCollisionLeft = p->m_lastCollisionRight = -1;
+    }
+}
+
+// The objects area triggers were moving on that tick. GD checks hits against this list too.
+void setAreaObjects(GJBaseGameLayer* layer, std::vector<GameObject*> const& objs) {
+    auto& v = layer->m_calcNonEffectObjects;
+    if (v.size() < objs.size()) v.resize(objs.size());
+    std::copy(objs.begin(), objs.end(), v.begin());
+    layer->m_calcNonEffectObjectsSize = static_cast<int>(objs.size());
+}
+std::vector<GameObject*> areaObjects(GJBaseGameLayer* layer) {
+    auto& v = layer->m_calcNonEffectObjects;
+    int n = std::clamp(layer->m_calcNonEffectObjectsSize, 0, static_cast<int>(v.size()));
+    return {v.begin(), v.begin() + n};
+}
+
 // Replays from the snapshot at tick `start` until `end` with the given clicks.
 // Returns the tick a player died on, or nothing if they survived.
 std::optional<int> simulate(GJBaseGameLayer* layer, int start, int end, std::vector<Event> const& events) {
@@ -890,8 +1013,13 @@ std::optional<int> simulate(GJBaseGameLayer* layer, int start, int end, std::vec
     // Skip inputs before the start, and the start tick's command-step inputs (already in the snapshot).
     while (ev < events.size() && (events[ev].time < start || (events[ev].pre && events[ev].time < start + 1e-9))) ++ev;
 
+    // How far GD's step counter goes per tick, for the ticks after the real death.
+    auto beforeLast = tickAt(g.deathTick - 2);
+    auto counterStep = beforeLast ? last->layer.m_commandIndex - beforeLast->layer.m_commandIndex : 1;
+
     for (int i = start; i < end; ++i) {
         g_simTick = i;
+        if (i > g.deathTick) layer->m_gameState.m_commandIndex += counterStep;
         // Put moving level objects where they were on this tick.
         if (auto it = g_objPlan.find(i); it != g_objPlan.end()) {
             for (auto& s : it->second) s.apply();
@@ -902,6 +1030,7 @@ std::optional<int> simulate(GJBaseGameLayer* layer, int start, int end, std::vec
         if (i <= g.deathTick) {
             if (auto t = tickAt(i)) {
                 t->layer.applyClocks(layer);
+                if (t->captured) setAreaObjects(layer, t->areaObjs);
                 // What GD changed before this tick's snapshot (the start tick's is already in).
                 if (i > start) {
                     for (int n = 0; n < t->outsideBefore; ++n) {
@@ -919,7 +1048,7 @@ std::optional<int> simulate(GJBaseGameLayer* layer, int start, int end, std::vec
             applyButton(layer, evs.front());
             evs.erase(evs.begin());
         }
-        if (i < g.deathTick) {
+        if (i <= g.deathTick) {
             // Diagnostics: where a replayed player first leaves your real path.
             if (g_divergence && g_divergence->tick < 0) {
                 if (auto t = tickAt(i)) {
@@ -928,7 +1057,7 @@ std::optional<int> simulate(GJBaseGameLayer* layer, int start, int end, std::vec
                         if (!p || !t->players[k].snap) continue;
                         float dx = p->getPositionX() - t->players[k].x, dy = p->getPositionY() - t->players[k].y;
                         if (std::abs(dx) > 0.01f || std::abs(dy) > 0.01f) {
-                            *g_divergence = {i, dx, dy};
+                            *g_divergence = {i, dx, dy, describeSplit(i, k, p)};
                             break;
                         }
                     }
@@ -936,8 +1065,15 @@ std::optional<int> simulate(GJBaseGameLayer* layer, int start, int end, std::vec
             }
         }
 
+        beginStep(layer);
         runTick(layer, real, *ops, evs, i);
+        if (g_divergence && g_divergence->hit.empty() && (g_simDied ? i < g.deathTick : i == g.deathTick)) {
+            if (auto p = playerAt(layer, g.deathPlayer)) g_divergence->hit = describeHit(p, g_simDied ? g_simKiller : g.killer);
+        }
         if (g_simDied) return i;
+        // Then forget the reusable orbs nobody is inside any more.
+        auto like = tickAt(i < g.deathTick ? i : g.deathTick - 2 + (i - g.deathTick) % 2);
+        if (!like || like->stepEnd) layer->m_gameState.processStateTriggers();
     }
     return std::nullopt;
 }
@@ -959,6 +1095,7 @@ struct Result {
 struct Analysis {
     std::optional<Result> result;
     bool farOff = false;   // the replay matched, but nothing nearby would have saved you
+    bool unsure = false;   // something closer couldn't be checked
     bool releaseCase = false; // the deciding input was a release (wave, ship holds)
     std::string failReason;
 };
@@ -1250,9 +1387,19 @@ Analysis analyze(GJBaseGameLayer* layer) {
             if (!s.same(liveObjs[s.obj])) moving.insert(s.obj);
         for (auto& s : tickAt(i)->objsHit) moving.insert(s.obj);
     }
+    // Every replay leaves these objects somewhere else, so each tick places all of them, also on
+    // ticks where one wasn't recorded (out of range): then the nearest earlier record counts, or
+    // its first one.
+    std::map<GameObject*, ObjState const*> known;
+    for (int i = death; i >= start; --i)
+        for (auto& s : tickAt(i)->objs)
+            if (moving.contains(s.obj)) known[s.obj] = &s;
     for (int i = start; i <= death; ++i) {
         for (auto& s : tickAt(i)->objs)
-            if (moving.contains(s.obj)) g_objPlan[i].push_back(s);
+            if (moving.contains(s.obj)) known[s.obj] = &s;
+        auto& plan = g_objPlan[i];
+        plan.reserve(known.size());
+        for (auto& [o, s] : known) plan.push_back(*s);
         for (auto& s : tickAt(i)->objsHit) g_objPlanHit[i].push_back(s);
     }
     // Nothing is recorded past the death, so let moving objects carry on the way they were going.
@@ -1281,6 +1428,7 @@ Analysis analyze(GJBaseGameLayer* layer) {
     }
     std::erase_if(liveObjs, [&](auto const& kv) { return !moving.contains(kv.first); });
     // Same for which orbs are used right now.
+    auto liveArea = areaObjects(layer);
     std::map<EnhancedGameObject*, Activation> liveActs;
     for (int i = start; i <= death; ++i) {
         for (auto& a : tickAt(i)->acts) liveActs.try_emplace(a.obj, Activation::read(a.obj));
@@ -1288,6 +1436,7 @@ Analysis analyze(GJBaseGameLayer* layer) {
     auto restoreObjects = [&] {
         for (auto& [o, s] : liveObjs) s.apply();
         for (auto& [o, a] : liveActs) a.apply();
+        setAreaObjects(layer, liveArea);
     };
 
     // Each replay starts from your real saved state one tick before the first input it
@@ -1379,8 +1528,25 @@ Analysis analyze(GJBaseGameLayer* layer) {
     };
 
     std::optional<Result> best;
+    double firstSkipped = 1e9;  // the closest change that couldn't be checked
+    std::string found;  // diagnostics: everything that would have saved you
     auto consider = [&](double ticks, Kind kind) {
-        if (!best || std::abs(ticks) < std::abs(best->ticks) - 1e-9) best = Result{ticks, kind};
+        found += fmt::format(" kind {} {:.3f}", static_cast<int>(kind), ticks);
+        if (best) {
+            // On a wave, clicking earlier and letting go later do the same thing: a tie goes to
+            // the release, the last thing you did.
+            double slack = best->kind == Kind::Release && kind == Kind::Press ? kOwnInputSlack : 1e-9;
+            // Same for an input you never made against one you really did just before: "you released
+            // 0.16 early" is the real mistake, not "you didn't click again 0.16 later", and "you
+            // clicked 0.10 early" is, not "you held 0.10 too long".
+            auto invented = [](Kind k) { return k == Kind::MissedPress || k == Kind::MissedRelease; };
+            if (invented(kind) && !invented(best->kind)) {
+                double used = all[best->kind == Kind::Press || !release ? *press : *release].time;
+                if (now - used <= kOwnInputTicks) slack = kOwnInputSlack;
+            }
+            if (std::abs(ticks) >= std::abs(best->ticks) - slack) return;
+        }
+        best = Result{ticks, kind};
     };
     // How far we still need to search: no point looking past the best fix found so far.
     auto limit = [&]() { return best ? std::abs(best->ticks) : static_cast<double>(maxTicks); };
@@ -1402,7 +1568,7 @@ Analysis analyze(GJBaseGameLayer* layer) {
                 prev = delta;
                 if (std::abs(lastFail) >= limit()) break;   // already have a closer fix
                 auto from = trustedStart(firstOrig + std::min(0.0, delta));
-                if (!from) continue;                        // can't check this one reliably
+                if (!from) { firstSkipped = std::min(firstSkipped, std::abs(delta)); continue; }  // can't check this one reliably
                 int s = *from;
                 auto moved = [&](double dd) {
                     auto evs = all;
@@ -1430,7 +1596,7 @@ Analysis analyze(GJBaseGameLayer* layer) {
             prevT = t;
             if (now - lastFail >= limit()) break;
             auto from = trustedStart(t);
-            if (!from) continue;
+            if (!from) { firstSkipped = std::min(firstSkipped, now - t); continue; }
             int s = *from;
             auto test = [&](double tt) { return survivesFrom(s, make(tt)); };
             if (test(t)) {
@@ -1489,6 +1655,7 @@ Analysis analyze(GJBaseGameLayer* layer) {
     }
 
     out.result = best;
+    out.unsure = firstSkipped < (best ? std::abs(best->ticks) - 1e-6 : static_cast<double>(maxTicks));
     if (!out.result) {
         if (trustedCount == 0) {
             out.failReason = firstBadDeath && *firstBadDeath >= 0
@@ -1511,10 +1678,16 @@ Analysis analyze(GJBaseGameLayer* layer) {
                                o->m_positionX, o->m_positionY)
                  : std::string("none");
     };
+    if (!found.empty()) log::info("  would have saved it:{}", found);
     if (firstBadStart) {
         log::info("  first untrusted start {}: replay {} | path differs from tick {} (dx {:.2f} dy {:.2f}) | moving objects {} | real killer {} | replay killer {}",
             *firstBadStart, *firstBadDeath >= 0 ? fmt::format("died at {}", *firstBadDeath) : std::string("survived"),
             firstBadDiv.tick, firstBadDiv.dx, firstBadDiv.dy, moving.size(), objDesc(g.killer), objDesc(firstBadKiller));
+        if (!firstBadDiv.detail.empty()) log::info("  {}", firstBadDiv.detail);
+        if (firstBadDiv.tick < 0) {
+            log::info("  real hit: {}", g.hit);
+            log::info("  replay:   {}", firstBadDiv.hit);
+        }
     }
     g_simulating = false;
     g_simDied = false;
@@ -1634,38 +1807,47 @@ void showPanel(PlayLayer* layer, std::string const& title, std::string const& su
 
 constexpr ccColor3B kFarOffColor = {255, 80, 90};  // red: a real miss, not the grey "can't measure"
 
-void showFarOff(PlayLayer* layer, bool release) {
+void showFarOff(PlayLayer* layer, bool release, bool unsure) {
     if (!settingShowFarOff()) { log::info("no popup: \"very far off\" is hidden in settings"); return; }
-    showPanel(layer, "very far off",
-        release ? "no release close by would have saved it" : "no click close by would have saved it",
+    showPanel(layer, unsure ? "probably far off" : "very far off",
+        unsure ? "couldn't check every click" : release ? "no release close by would have saved it" : "no click close by would have saved it",
         kFarOffColor, std::nullopt);
 }
 
-void showResult(PlayLayer* layer, Result const& r) {
+void showResult(PlayLayer* layer, Result const& r, bool unsure) {
     double frames = std::abs(r.ticks) * settingFrameRate() / static_cast<double>(kPhysicsTPS);
     bool late = r.ticks > 0;
     bool isRelease = r.kind == Kind::Release || r.kind == Kind::MissedRelease;
     // GD runs 240 physics ticks a second, so this doesn't depend on the frames per second setting.
     double ms = std::abs(r.ticks) * 1000.0 / kPhysicsTPS;
-    std::string amount = settingMilliseconds() ? fmt::format("{:.1f} ms {}", ms, late ? "late" : "early")
-                                               : fmt::format("{:.2f} frames {}", frames, late ? "late" : "early");
+    std::string size = settingMilliseconds() ? fmt::format("{:.1f} ms", ms) : fmt::format("{:.2f} frames", frames);
+    if (unsure) size = "~" + size;  // something closer might have worked too
+    std::string amount = size + (late ? " late" : " early");
     std::string input = isRelease ? "release" : "click";
+    // You never made this input, so there is nothing to call early or late.
+    bool missed = r.kind == Kind::MissedPress || r.kind == Kind::MissedRelease;
+    std::string missedInput = isRelease ? "letting go" : "a click";
+    log::info("showing: {} {} {}", missed ? "missed" : "your", input, amount);
 
     // Bigger miss than your frame window.
     if (frames > settingThreshold()) {
         if (!settingShowFarOff()) { log::info("no popup: \"very far off\" is hidden in settings"); return; }
         showPanel(layer, "very far off",
-            fmt::format("closest {} that would have saved it: {}", input, amount), kFarOffColor, std::nullopt);
+            missed ? fmt::format("{} {} before you died would have saved it", missedInput, size)
+                   : fmt::format("closest {} that would have saved it: {}", input, amount), kFarOffColor, std::nullopt);
         return;
     }
 
     ccColor3B accent = late ? ccColor3B{255, 160, 70} : ccColor3B{110, 200, 255};
+    std::string title = amount;
     std::string sub = fmt::format("closest {} that would have saved it", input);
-    if (r.kind == Kind::MissedPress) sub += " (you didn't click)";
-    if (r.kind == Kind::MissedRelease) sub += " (you didn't let go)";
+    if (missed) {
+        title = isRelease ? fmt::format("held {} too long", size) : fmt::format("missed click by {}", size);
+        sub = fmt::format("{} this long before you died would have saved it", missedInput);
+    }
     // The meter shows where the working click was compared to yours (the middle box).
     int boxes = std::max(1, static_cast<int>(std::lround(frames)));
-    showPanel(layer, amount, sub, accent, late ? -boxes : boxes);
+    showPanel(layer, title, sub, accent, late ? -boxes : boxes);
 }
 
 } // namespace
@@ -1710,6 +1892,13 @@ class $modify(FCBaseLayer, GJBaseGameLayer) {
             noteOutside(this);
             t.outsideBefore = static_cast<int>(t.outside.size());
         }
+    }
+
+    // GD calls this once per step, right before it tidies up.
+    void checkSpawnObjects() {
+        if (!g_simulating && g.recording && !g.ticks.empty() && static_cast<GJBaseGameLayer*>(PlayLayer::get()) == this)
+            g.ticks.back().stepEnd = true;
+        GJBaseGameLayer::checkSpawnObjects();
     }
 
     void shakeCamera(float duration, float strength, float interval) {
@@ -1760,12 +1949,12 @@ class $modify(FCBaseLayer, GJBaseGameLayer) {
             } else {
                 auto a = analyze(this);
                 if (a.result) {
-                    log::info("result: {:.3f} ticks {} (kind {})", std::abs(a.result->ticks),
-                        a.result->ticks > 0 ? "late" : "early", static_cast<int>(a.result->kind));
-                    showResult(pl, *a.result);
+                    log::info("result: {:.3f} ticks {} (kind {}){}", std::abs(a.result->ticks),
+                        a.result->ticks > 0 ? "late" : "early", static_cast<int>(a.result->kind), a.unsure ? " unsure" : "");
+                    showResult(pl, *a.result, a.unsure);
                 } else if (a.farOff) {
                     log::info("very far off ({})", a.failReason);
-                    showFarOff(pl, a.releaseCase);
+                    showFarOff(pl, a.releaseCase, a.unsure);
                 } else {
                     log::info("can't measure: {}", a.failReason);
                     if (settingDebug())
@@ -1894,6 +2083,8 @@ class $modify(FCPlayLayer, PlayLayer) {
         }
 
         bool wasDead = player && player->m_isDead;
+        std::string hit;
+        if (g.recording && player && !wasDead && object != m_anticheatSpike) hit = describeHit(player, object);
         PlayLayer::destroyPlayer(player, object);
 
         if (object == m_anticheatSpike) return;
@@ -1914,6 +2105,7 @@ class $modify(FCPlayLayer, PlayLayer) {
         g.deathTick = g.tickCount - 1;
         g.deathPlayer = who;
         g.killer = object;
+        g.hit = std::move(hit);
         g.recording = false;
         g.pending = true;
     }

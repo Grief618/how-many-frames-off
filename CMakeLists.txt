@@ -18,3 +18,6 @@ endif()
 add_subdirectory($ENV{GEODE_SDK} ${CMAKE_CURRENT_BINARY_DIR}/geode)
 
 setup_geode_mod(${PROJECT_NAME})
+
+# Microsoft's compiler crashes on this file when it uses the shared precompiled header.
+set_source_files_properties(src/updater.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)

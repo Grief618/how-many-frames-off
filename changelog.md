@@ -1,3 +1,12 @@
+# v1.3.1
+
+- The mod now updates itself: it checks GitHub from the main menu, installs a newer version, and it loads the next time you start GD. You can turn this off in the settings.
+- If you released or clicked too early or late just before dying, the popup now blames that instead of a click or release you never made, when both are about equally close.
+- If you didn't click, it says "missed click by 0.16 frames" instead of "late". If you never let go, it says "held 0.16 frames too long".
+- More accurate around moving, invisible and area-triggered objects: the replay could miss or hit them where they weren't.
+- More accurate around orbs: the replay could fire an orb you were already inside a second time.
+- If a closer click couldn't be checked, the number now starts with "~", or the popup says "probably far off".
+
 # v1.3.0
 
 - New setting: show milliseconds instead of frames.
