@@ -1827,6 +1827,23 @@ void showResult(PlayLayer* layer, Result const& r, bool unsure) {
     // You never made this input, so there is nothing to call early or late.
     bool missed = r.kind == Kind::MissedPress || r.kind == Kind::MissedRelease;
     std::string missedInput = isRelease ? "letting go" : "a click";
+
+    if (missed) { // data presentation fix for https://github.com/Grief618/how-many-frames-off/issues/3
+        showPanel(
+            layer,
+            isRelease ? "Missing release" : "Missing click",
+            fmt::format(
+                "A {} {} before registered death "
+                "could have prevented it",
+                isRelease ? "release" : "click",
+                size
+            ),
+            ccColor3B{160, 160, 160},
+            std::nullopt
+        );
+        return;
+    }
+
     log::info("showing: {} {} {}", missed ? "missed" : "your", input, amount);
 
     // Bigger miss than your frame window.
