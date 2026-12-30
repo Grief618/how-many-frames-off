@@ -2,6 +2,18 @@
 
 By taiagoglazer.
 
+> [!IMPORTANT]
+> **Watch out for impersonators.** These are my only accounts. Anyone else saying they're me or that they made this mod is fake.
+>
+> | | Username | Display name |
+> | --- | --- | --- |
+> | TikTok | mindcapglazer67 | taiagonaldo |
+> | Discord | gavi0026 | Taiga |
+> | YouTube | cheapDfilms | |
+> | Twitch | taiagoglazer | |
+>
+> Only download the mod from [this GitHub page](https://github.com/Grief618/how-many-frames-off/releases/latest).
+
 When you die, this mod finds the closest frame where a click would have saved you and tells you how many frames early or late you were. It only shows close calls, within the frame window you pick (default 4).
 
 ## How it works
