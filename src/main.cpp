@@ -496,6 +496,7 @@ struct Tick {
     std::vector<Outside> outside;     // changes GD made between the recorded calls, in order
     int outsideBefore = 0;            // how many of those are already in the snapshot
     bool captured = false, collided = false;
+    float floorY = 0, ceilingY = 0;   // the play area's limits, which GD works out from the camera
     bool stepEnd = false;             // GD tidied up after this tick (it can do two ticks per step)
     std::vector<Op> ops;          // top-level player physics calls, in order
     std::vector<Button> buttons;  // jump presses/releases during this tick, in order
@@ -532,6 +533,7 @@ int g_simTick = 0;
 
 // Objects that move during the replay window: per tick, where to put them.
 std::map<int, std::vector<ObjState>> g_objPlan;
+std::map<int, std::vector<ObjState>> g_objStep;     // same, but only the ones that differ from the tick before
 std::map<int, std::vector<ObjState>> g_objPlanHit;  // same, changes just before collisions
 
 // Diagnostics for the replay with your real inputs.
@@ -680,6 +682,8 @@ auto recordOp(PlayerObject* p, Op op, F&& call) {
 
     // The level objects exactly as this tick's movement and collisions are about to see them.
     if (!t.captured) {
+        t.floorY = layer->getMinPortalY();
+        t.ceilingY = layer->getMaxPortalY();
         t.captured = true;
         captureObjects(layer, t);
     }
@@ -869,6 +873,13 @@ void splitUpdate(GJBaseGameLayer* layer, float dt, std::vector<Event> const& evs
     }
 }
 
+// The tick whose floor and ceiling the replay should use: this one, or the last one you lived through.
+Tick const* limitsTick() {
+    for (int i = std::min(g_simTick, g.deathTick); i >= g.baseTick; --i)
+        if (auto t = tickAt(i); t && t->captured) return t;
+    return nullptr;
+}
+
 // Runs one tick with the given clicks inside it.
 void runTick(GJBaseGameLayer* layer, Tick const* real, std::vector<Op> const& ops, std::vector<Event> const& evs, int tick) {
     // Clicks right on the tick boundary simply come first. The rest cut the tick.
@@ -930,6 +941,16 @@ std::string describeSplit(int tick, int k, PlayerObject* p) {
     for (auto& a : t->acts) {
         bool now = a.activated || a.byPlayer1 || a.byPlayer2;
         if (auto it = was.find(a.obj); now && it != was.end() && !it->second) s += fmt::format(" {}", a.obj->m_objectID);
+    }
+    s += " | tick before:";
+    for (auto& op : before->ops)
+        if (op.player == k && op.type == OpType::Update) s += fmt::format(" dt {:.4f}", op.dt);
+    for (auto& b : before->buttons) s += fmt::format(" {}{:.3f}", b.down ? '+' : '-', b.frac);
+    for (auto t2 : {before, t}) {
+        for (auto& c : t2->outside)
+            if (c.player == k) s += fmt::format(" [moved {:.3f} {:.3f} speed {:.2f}>{:.2f} ground {}>{}]", c.b.pos.x - c.a.pos.x,
+                c.b.pos.y - c.a.pos.y, c.a.speed, c.b.speed, c.a.onGround, c.b.onGround);
+        s += " /";
     }
     return s;
 }
@@ -1020,8 +1041,10 @@ std::optional<int> simulate(GJBaseGameLayer* layer, int start, int end, std::vec
     for (int i = start; i < end; ++i) {
         g_simTick = i;
         if (i > g.deathTick) layer->m_gameState.m_commandIndex += counterStep;
-        // Put moving level objects where they were on this tick.
-        if (auto it = g_objPlan.find(i); it != g_objPlan.end()) {
+        // Put moving level objects where they were on this tick: all of them on the first one, then
+        // only what changed since.
+        auto& plan = i > start && i <= g.deathTick ? g_objStep : g_objPlan;
+        if (auto it = plan.find(i); it != plan.end()) {
             for (auto& s : it->second) s.apply();
         }
 
@@ -1130,6 +1153,14 @@ struct TrailGuard {
         if (!real || !real->getTexture()) return nullptr;
         return CCMotionStreak::create(0.3f, 3.f, 10.f, ccc3(255, 255, 255), real->getTexture());
     }
+    // GD asks the trails which layer they're on (to place a custom ship fire) and crashes if they
+    // aren't on one, so the throw-away ones go where the real ones are, hidden.
+    static void putBeside(CCNode* temp, CCNode* real, PlayerObject* p) {
+        if (!temp) return;
+        auto parent = real->getParent() ? real->getParent() : p->getParent();
+        temp->setVisible(false);
+        if (parent) parent->addChild(temp);
+    }
     explicit TrailGuard(GJBaseGameLayer* layer) {
         for (int k = 0; k < 2; ++k) {
             auto p = playerAt(layer, k);
@@ -1142,6 +1173,9 @@ struct TrailGuard {
             if (t.wave) t.tempWave = HardStreak::create();
             t.tempRegular = tempStreak(t.regular);
             t.tempShip = tempStreak(t.ship);
+            putBeside(t.tempWave, t.wave, p);
+            putBeside(t.tempRegular, t.regular, p);
+            putBeside(t.tempShip, t.ship, p);
             if (t.tempWave) p->m_waveTrail = t.tempWave;
             if (t.tempRegular) p->m_regularTrail = t.tempRegular;
             if (t.tempShip) p->m_shipStreak = t.tempShip;
@@ -1288,6 +1322,14 @@ Analysis analyze(GJBaseGameLayer* layer) {
     int death = g.deathTick;
     if (death < 0 || !tickAt(death)) { out.failReason = "no history"; return out; }
 
+    // Diagnostics: the replay used to take the floor and ceiling from after the death.
+    float moved = 0;
+    for (int i = std::max(g.baseTick, death - 60); i <= death; ++i) {
+        if (auto t = tickAt(i); t && t->captured)
+            moved = std::max({moved, std::abs(t->floorY - layer->getMinPortalY()), std::abs(t->ceilingY - layer->getMaxPortalY())});
+    }
+    if (moved > 0.01f) log::info("floor/ceiling moved {:.2f} before the death | spider {}", moved, tickAt(death)->players[0].fields.m_isSpider);
+
     int threshold = settingThreshold();
     int windowTicks = static_cast<int>(std::ceil(threshold * static_cast<double>(kPhysicsTPS) / settingFrameRate()));
     int maxTicks = std::max(windowTicks, kMinSearchTicks);
@@ -1374,6 +1416,7 @@ Analysis analyze(GJBaseGameLayer* layer) {
     // plan where to put them on each tick. Everything else stays as it is.
     std::map<GameObject*, ObjState> liveObjs;  // their state right now, to put back afterwards
     g_objPlan.clear();
+    g_objStep.clear();
     g_objPlanHit.clear();
     for (int i = start; i <= death; ++i) {
         for (auto& s : tickAt(i)->objs) {
@@ -1394,13 +1437,25 @@ Analysis analyze(GJBaseGameLayer* layer) {
     for (int i = death; i >= start; --i)
         for (auto& s : tickAt(i)->objs)
             if (moving.contains(s.obj)) known[s.obj] = &s;
+    std::unordered_set<GameObject*> movedLate;  // changed again partway through the tick before
     for (int i = start; i <= death; ++i) {
-        for (auto& s : tickAt(i)->objs)
-            if (moving.contains(s.obj)) known[s.obj] = &s;
         auto& plan = g_objPlan[i];
+        auto& step = g_objStep[i];
         plan.reserve(known.size());
+        for (auto& s : tickAt(i)->objs) {
+            if (!moving.contains(s.obj)) continue;
+            auto& k = known[s.obj];
+            if (i > start && (movedLate.contains(s.obj) || !k->same(s) || k->rectDirty != s.rectDirty)) step.push_back(s);
+            movedLate.erase(s.obj);
+            k = &s;
+        }
+        for (auto o : movedLate) step.push_back(*known[o]);  // not recorded this tick
+        movedLate.clear();
         for (auto& [o, s] : known) plan.push_back(*s);
-        for (auto& s : tickAt(i)->objsHit) g_objPlanHit[i].push_back(s);
+        for (auto& s : tickAt(i)->objsHit) {
+            g_objPlanHit[i].push_back(s);
+            movedLate.insert(s.obj);
+        }
     }
     // Nothing is recorded past the death, so let moving objects carry on the way they were going.
     if (auto a = tickAt(death - 1), b = tickAt(death); a && b) {
@@ -1693,6 +1748,7 @@ Analysis analyze(GJBaseGameLayer* layer) {
     g_simDied = false;
     restoreObjects();
     g_objPlan.clear();
+    g_objStep.clear();
     g_objPlanHit.clear();
 
     // Put both players back exactly as they were.
@@ -1892,6 +1948,18 @@ class $modify(FCBaseLayer, GJBaseGameLayer) {
             noteOutside(this);
             t.outsideBefore = static_cast<int>(t.outside.size());
         }
+    }
+
+    // Where the floor and ceiling are. A spider jumps to these when there's no block in the way, and
+    // flying modes hit them. GD works them out from where the camera is now, but the replay needs
+    // where they were on the tick it's replaying.
+    float getMinPortalY() {
+        if (g_simulating) if (auto t = limitsTick()) return t->floorY;
+        return GJBaseGameLayer::getMinPortalY();
+    }
+    float getMaxPortalY() {
+        if (g_simulating) if (auto t = limitsTick()) return t->ceilingY;
+        return GJBaseGameLayer::getMaxPortalY();
     }
 
     // GD calls this once per step, right before it tidies up.
@@ -2111,6 +2179,7 @@ class $modify(FCPlayLayer, PlayLayer) {
     }
 
     void levelComplete() {
+        if (g_simulating) return;  // the replay must never count as beating the level
         g.recording = false;
         PlayLayer::levelComplete();
     }

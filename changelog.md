@@ -1,3 +1,9 @@
+# v1.3.2
+
+- Fixed the game crashing when you die as a ship with a custom ship fire.
+- More accurate on spider and near the floor or ceiling of flying sections: the replay used where they were after you died, not when you clicked.
+- Less lag when you die on levels with lots of moving objects.
+
 # v1.3.1
 
 - The mod now updates itself: it checks GitHub from the main menu, installs a newer version, and it loads the next time you start GD. You can turn this off in the settings.
