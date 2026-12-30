@@ -14,6 +14,8 @@ By taiagoglazer.
 >
 > Only download the mod from [this GitHub page](https://github.com/Grief618/how-many-frames-off/releases/latest).
 
+**Making a video about the mod?** Go for it! It's free, and all I want is credit: say it's by taiagoglazer and put a link to this page in the description.
+
 When you die, this mod finds the closest frame where a click would have saved you and tells you how many frames early or late you were. It only shows close calls, within the frame window you pick (default 4).
 
 ## How it works
