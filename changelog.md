@@ -1,3 +1,11 @@
+# v1.3.3
+
+- Less lag when you die: the replay is spread over several frames instead of freezing the game for a moment.
+- Wave and ship: if you clicked or released a bit late, the popup says that now, instead of "held too long" or "missed click".
+- Fixed landing particles showing up in places you never landed after a death.
+- More accurate on robot and when holding, and on wave and ship with Click Between Frames.
+- With "very far off" turned on, it searches further back before giving up.
+
 # v1.3.2
 
 - Fixed the game crashing when you die as a ship with a custom ship fire.
